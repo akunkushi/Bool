@@ -23,10 +23,11 @@ if not isfile(CFG) and isfile(OLD) then -- config lama dipindah ke akun pertama 
     delfile(OLD)
 end
 local cfg = { x2 = false, skip = false, stopWaves = "", again = false, walk = false, jitter = false,
-    stud = 1, delay = false, dmin = 0.6, dmax = 1, autoPlay = false, selected = "", diff = "Easy", autoDiff = false, verify = true, antiAfk = false, autoExec = false }
+    stud = 1, delay = false, dmin = 0.6, dmax = 1, autoPlay = false, selected = "", diff = "Easy", autoDiff = false, verify = true, antiAfk = false, autoExec = false, speedVote = 0 }
 pcall(function()
     for k, v in pairs(Http:JSONDecode(readfile(CFG))) do cfg[k] = v end
 end)
+if cfg.x2 then cfg.speedVote, cfg.x2 = 2, nil end -- setelan lama
 local function saveCfg() writefile(CFG, Http:JSONEncode(cfg)) end
 
 ---------------- log ----------------
@@ -800,10 +801,18 @@ button(diffRow, "Ganti >", 2, 2, function()
     diffBox.Text = cfg.diff
     saveCfg()
 end)
-toggle(row("Vote"), "Auto Vote Speed x2", "x2", 1, 1, function()
-    speed = cfg.x2 and 2 or 1
+local function speedText()
+    return "Auto Vote Speed: " .. (cfg.speedVote > 1 and ("x" .. cfg.speedVote) or "OFF")
+end
+button(row("Vote"), speedText(), 1, 1, function(btn)
+    local nextOf = { [0] = 2, [2] = 3, [3] = 4, [4] = 0 }
+    cfg.speedVote = nextOf[cfg.speedVote] or 0
+    saveCfg()
+    btn.Text = speedText()
+    btn.BackgroundColor3 = cfg.speedVote > 1 and green or mid
+    speed = math.max(1, cfg.speedVote)
     send(OP.speed, speed)
-end)
+end, cfg.speedVote > 1 and green or mid)
 toggle(row("Vote"), "Auto Skip Wave", "skip", 1, 1)
 label("Vote", "Jangan skip di wave (contoh: 3,5,7)")
 input(row("Vote"), "3,5,7", cfg.stopWaves, 1, 1, function(v) cfg.stopWaves = v end)
@@ -882,7 +891,7 @@ Run.Heartbeat:Connect(function()
         if wave and w < wave and w <= 1 then newMatch() end
         wave, waveAt = w, os.clock()
         log("Wave " .. w .. " | cash " .. tostring(cash))
-        if cfg.x2 then speed = 2 send(OP.speed, 2) end
+        if cfg.speedVote > 1 then speed = cfg.speedVote send(OP.speed, speed) end
         if w == 1 and cfg.autoPlay and not playing and not recording then
             log("Wave 1 terdeteksi, auto play")
             play()
