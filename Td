@@ -16,7 +16,12 @@ for k, v in pairs(OP) do NAME[v] = k end
 ---------------- penyimpanan ----------------
 local DIR = "tdmacro"
 if not isfolder(DIR) then makefolder(DIR) end
-local CFG = DIR .. "/_config.cfg"
+local CFG = DIR .. "/_config_" .. LP.UserId .. ".cfg" -- config per akun
+local OLD = DIR .. "/_config.cfg"
+if not isfile(CFG) and isfile(OLD) then -- config lama dipindah ke akun pertama saja
+    writefile(CFG, readfile(OLD))
+    delfile(OLD)
+end
 local cfg = { x2 = false, skip = false, stopWaves = "", again = false, walk = false, jitter = false,
     stud = 1, delay = false, dmin = 0.6, dmax = 1, autoPlay = false, selected = "", diff = "Easy", autoDiff = false, verify = true, antiAfk = false, autoExec = false }
 pcall(function()
@@ -854,7 +859,7 @@ if queue_tp then
         task.wait(2)
         if getgenv().TDMACRO then return end
         local ok, cfg = pcall(function()
-            return game:GetService("HttpService"):JSONDecode(readfile("tdmacro/_config.cfg"))
+            return game:GetService("HttpService"):JSONDecode(readfile("tdmacro/_config_" .. game:GetService("Players").LocalPlayer.UserId .. ".cfg"))
         end)
         if ok and cfg.autoExec and isfile("tdmacro/td_macro.lua") then
             loadstring(readfile("tdmacro/td_macro.lua"))()
