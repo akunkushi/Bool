@@ -1,0 +1,906 @@
+if getgenv().TDMACRO then return end
+if not game:IsLoaded() then game.Loaded:Wait() end
+getgenv().TDMACRO = true
+
+local RS = game:GetService("ReplicatedStorage")
+local Http = game:GetService("HttpService")
+local Run = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local LP = game:GetService("Players").LocalPlayer
+local Remote = RS:WaitForChild("NetserEvent")
+
+local OP = { place = 39, upgrade = 43, sell = 25, target = 40, speed = 35, skip = 36, again = 45, vote = 44 }
+local NAME = {}
+for k, v in pairs(OP) do NAME[v] = k end
+
+---------------- penyimpanan ----------------
+local DIR = "tdmacro"
+if not isfolder(DIR) then makefolder(DIR) end
+local CFG = DIR .. "/_config.cfg"
+local cfg = { x2 = false, skip = false, stopWaves = "", again = false, walk = false, jitter = false,
+    stud = 1, delay = false, dmin = 0.6, dmax = 1, autoPlay = false, selected = "", diff = "Easy", autoDiff = false, verify = true }
+pcall(function()
+    for k, v in pairs(Http:JSONDecode(readfile(CFG))) do cfg[k] = v end
+end)
+local function saveCfg() writefile(CFG, Http:JSONEncode(cfg)) end
+
+---------------- log ----------------
+local lines, console = {}, nil
+local function log(msg)
+    table.insert(lines, os.date("%H:%M:%S ") .. msg)
+    if #lines > 80 then table.remove(lines, 1) end
+    if console then console.Text = table.concat(lines, "\n", math.max(1, #lines - 17)) end
+end
+
+---------------- cash & wave ----------------
+local function pathOf(inst)
+    local p = {}
+    while inst and inst ~= game do
+        local n = 0
+        for _, c in ipairs(inst.Parent:GetChildren()) do
+            if c.Name == inst.Name then
+                n += 1
+                if c == inst then break end
+            end
+        end
+        table.insert(p, 1, { inst.Name, n })
+        inst = inst.Parent
+    end
+    return p
+end
+
+local function resolve(p)
+    local cur = game
+    for _, seg in ipairs(p) do
+        local n, found = 0, nil
+        for _, c in ipairs(cur:GetChildren()) do
+            if c.Name == seg[1] then
+                n += 1
+                if n == seg[2] then found = c break end
+            end
+        end
+        if not found then return nil end
+        cur = found
+    end
+    return cur
+end
+
+local function toNumber(v)
+    if type(v) == "number" then return v end
+    if type(v) ~= "string" then return nil end
+    local s = v:gsub("<.->", ""):gsub(",", "")
+    local num, suf = s:match("(%d+%.?%d*)%s*([KkMm]?)")
+    if not num then return nil end
+    local mult = (suf:lower() == "k" and 1e3) or (suf:lower() == "m" and 1e6) or 1
+    return tonumber(num) * mult
+end
+
+local function readRaw(inst, attr)
+    if attr then return toNumber(inst:GetAttribute(attr)) end
+    if inst:IsA("ValueBase") then return toNumber(inst.Value) end
+    return toNumber(inst.Text)
+end
+
+local function visible(o)
+    local cam = workspace.CurrentCamera
+    if o:IsA("GuiObject") and cam then
+        local p, sz, v = o.AbsolutePosition, o.AbsoluteSize, cam.ViewportSize
+        if sz.X <= 0 or p.X >= v.X or p.Y >= v.Y or p.X + sz.X <= 0 or p.Y + sz.Y <= -60 then return false end
+    end
+    while o and o ~= LP do
+        if o:IsA("GuiObject") and not o.Visible then return false end
+        if o:IsA("ScreenGui") and not o.Enabled then return false end
+        o = o.Parent
+    end
+    return true
+end
+
+local function textOf(o)
+    return (o.Text:gsub("<.->", ""))
+end
+
+local function guiTexts()
+    local out = {}
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    for _, d in ipairs(pg and pg:GetDescendants() or {}) do
+        if d:IsA("TextLabel") or d:IsA("TextButton") then table.insert(out, d) end
+    end
+    return out
+end
+
+local matchers = {
+    cash = function(t) return t:match("^%s*%$[%d%.,]+[KkMm]?%s*$") end,
+    wave = function(t) return t:match("^%s*[Ww]ave%s+%d+") end,
+}
+local labels, lastScan = {}, {}
+local function screenLabel(key)
+    local cur = labels[key]
+    if cur and cur.Parent and visible(cur) and matchers[key](textOf(cur)) then return cur end
+    if os.clock() - (lastScan[key] or 0) < 1 then return nil end
+    lastScan[key] = os.clock()
+    local view = workspace.CurrentCamera.ViewportSize
+    local best, bestScore
+    for _, d in ipairs(guiTexts()) do
+        if matchers[key](textOf(d)) and visible(d) then
+            local center = d.AbsolutePosition + d.AbsoluteSize / 2
+            local score
+            if key == "wave" then
+                score = center.Y -- paling atas
+            elseif center.Y > view.Y * 0.5 then
+                score = math.abs(center.X - view.X / 2) -- paling tengah di bawah
+            end
+            if score and (not bestScore or score < bestScore) then best, bestScore = d, score end
+        end
+    end
+    labels[key] = best
+    return best
+end
+
+local cache = {}
+local function read(key)
+    local label = screenLabel(key)
+    if label then return toNumber(textOf(label)) end
+    local src = cfg[key]
+    if not src then return nil end
+    local inst = cache[key]
+    if not inst or not inst.Parent then
+        inst = resolve(src.path)
+        cache[key] = inst
+    end
+    if not inst then return nil end
+    local ok, v = pcall(readRaw, inst, src.attr)
+    return ok and v or nil
+end
+
+local candidates = {}
+local function calibrate(key, value)
+    local found = {}
+    local function check(inst, attr)
+        local ok, v = pcall(readRaw, inst, attr)
+        if not ok or v ~= value then return end
+        local text = (inst.Name .. " " .. inst.Parent.Name .. " " .. (attr or "")):lower()
+        local score = 0
+        local words = key == "cash" and { "cash", "money", "coin" } or { "wave" }
+        for _, w in ipairs(words) do
+            if text:find(w) then score += 10 end
+        end
+        if attr or inst:IsA("ValueBase") then score += 5 end
+        if inst:IsDescendantOf(LP) then score += 4 end
+        table.insert(found, { inst = inst, attr = attr, score = score })
+    end
+    if candidates[key] and #candidates[key] > 1 then
+        for _, c in ipairs(candidates[key]) do check(c.inst, c.attr) end
+    end
+    if #found == 0 then
+        for _, root in ipairs({ LP, RS, workspace }) do
+            local all = root:GetDescendants()
+            table.insert(all, root)
+            for _, d in ipairs(all) do
+                if d:IsA("ValueBase") or d:IsA("TextLabel") or d:IsA("TextButton") then check(d) end
+                for attr in pairs(d:GetAttributes()) do check(d, attr) end
+            end
+        end
+    end
+    table.sort(found, function(a, b) return a.score > b.score end)
+    candidates[key] = found
+    local best = found[1]
+    if not best then return log("Sumber " .. key .. " tidak ketemu, cek angkanya") end
+    cfg[key] = { path = pathOf(best.inst), attr = best.attr }
+    cache[key] = nil
+    saveCfg()
+    log(key .. " = " .. best.inst:GetFullName() .. " (" .. #found .. " kandidat)")
+end
+
+---------------- format buffer ----------------
+local function encode(op, ...)
+    local args = { ... }
+    local size = 3
+    for _, a in ipairs(args) do
+        size += (type(a) == "number" and 9) or (type(a) == "string" and 5 + #a) or 13
+    end
+    local b = buffer.create(size)
+    buffer.writeu16(b, 0, op)
+    buffer.writeu8(b, 2, #args)
+    local o = 3
+    for _, a in ipairs(args) do
+        if type(a) == "number" then
+            buffer.writeu8(b, o, 1) buffer.writef64(b, o + 1, a) o += 9
+        elseif type(a) == "string" then
+            buffer.writeu8(b, o, 2) buffer.writeu32(b, o + 1, #a) buffer.writestring(b, o + 5, a) o += 5 + #a
+        else
+            buffer.writeu8(b, o, 3)
+            buffer.writef32(b, o + 1, a.X) buffer.writef32(b, o + 5, a.Y) buffer.writef32(b, o + 9, a.Z)
+            o += 13
+        end
+    end
+    return b
+end
+
+local function decode(raw)
+    local b = buffer.fromstring(raw)
+    local op, args, o = buffer.readu16(b, 0), {}, 3
+    for i = 1, buffer.readu8(b, 2) do
+        local t = buffer.readu8(b, o)
+        if t == 1 then
+            args[i] = buffer.readf64(b, o + 1) o += 9
+        elseif t == 2 then
+            local len = buffer.readu32(b, o + 1)
+            args[i] = buffer.readstring(b, o + 5, len) o += 5 + len
+        elseif t == 3 then
+            args[i] = Vector3.new(buffer.readf32(b, o + 1), buffer.readf32(b, o + 5), buffer.readf32(b, o + 9)) o += 13
+        else
+            break
+        end
+    end
+    return op, args
+end
+
+local function send(op, ...)
+    Remote:FireServer({ data = encode(op, ...), references = {} })
+end
+
+---------------- status ----------------
+local speed, placed, wave, waveAt = 1, 0, nil, os.clock()
+local recording, playing, token = false, false, 0
+local steps, events, progress = {}, {}, 0
+local voteOpen = false
+local idOf, ordinalOf, matchNo = {}, {}, 0
+local recBtn, playBtn
+local lastReset = 0
+
+local function refresh()
+    recBtn.Text = recording and "STOP REC" or "RECORD"
+    playBtn.Text = playing and "STOP PLAY" or "PLAY"
+end
+
+-- ambil satu perubahan cash (sign -1 = turun, 1 = naik) sesudah waktu 'since'
+-- back: berapa detik ke belakang ikut dicari (game bisa memotong cash sebelum remote terkirim)
+local function claim(sign, since, back)
+    while os.clock() - since < 3 do
+        for _, e in ipairs(events) do
+            if not e.used and e.t >= since - (back or 0) and e.d * sign > 0 then
+                e.used = true
+                return math.abs(e.d)
+            end
+        end
+        task.wait(0.05)
+    end
+    return nil
+end
+
+-- kalau verifikasi OFF, semua aksi dianggap berhasil
+local function confirm(sign, since, back)
+    if not cfg.verify then return 0 end
+    return claim(sign, since, back)
+end
+
+local function addStep(s)
+    local i = #steps + 1
+    while i > 1 and steps[i - 1].t > s.t do i -= 1 end
+    table.insert(steps, i, s)
+    log(string.format("REC #%d %s tower %d (wave %d%s)", #steps, s.op, s.id, s.wave,
+        s.cost and (", cost " .. s.cost) or ""))
+end
+
+---------------- nomor tower ----------------
+-- idOf[urutan place] = EntityId asli, ordinalOf[EntityId] = urutan place
+local function entityId(m)
+    local v = m:GetAttribute("EntityId")
+    if v == nil then
+        local c = m:FindFirstChild("EntityId")
+        v = c and c:IsA("ValueBase") and c.Value
+    end
+    return tonumber(v)
+end
+
+local function towers()
+    local folder = workspace:FindFirstChild("Towers")
+    return folder and folder:GetChildren() or {}
+end
+
+local function towerExists(id)
+    for _, m in ipairs(towers()) do
+        if entityId(m) == id then return true end
+    end
+    return false
+end
+
+-- cari tower baru (belum diklaim) di posisi place
+local function findTower(pos)
+    local t0, my = os.clock(), matchNo
+    while os.clock() - t0 < 3 and my == matchNo do
+        local best
+        for _, m in ipairs(towers()) do
+            local id = entityId(m)
+            if id and not ordinalOf[id] then
+                local d = m:GetPivot().Position - pos
+                if Vector3.new(d.X, 0, d.Z).Magnitude < 3 and (not best or id > best) then best = id end
+            end
+        end
+        if best then return best end
+        task.wait(0.1)
+    end
+    return nil
+end
+
+local function register(id)
+    placed += 1
+    idOf[placed], ordinalOf[id] = id, placed
+    log("Tower #" .. placed .. " = EntityId " .. id)
+    return placed
+end
+
+local function ordinalFor(id)
+    local t0 = os.clock()
+    while not ordinalOf[id] and os.clock() - t0 < 4 do task.wait(0.1) end
+    if not ordinalOf[id] then log("EntityId " .. id .. " tidak dikenal (place sebelum skrip aktif?)") end
+    return ordinalOf[id]
+end
+
+---------------- playback ----------------
+local function walkTo(pos, alive)
+    local char = LP.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not (hum and root) then return end
+    local t0, last, lastT = os.clock(), root.Position, os.clock()
+    while alive() and os.clock() - t0 < 15 do
+        local diff = root.Position - pos
+        if Vector3.new(diff.X, 0, diff.Z).Magnitude < 7 then break end
+        hum:MoveTo(pos)
+        if os.clock() - lastT > 1 then
+            if (root.Position - last).Magnitude < 1 then hum.Jump = true end
+            last, lastT = root.Position, os.clock()
+        end
+        task.wait(0.2)
+    end
+    hum:MoveTo(root.Position)
+end
+
+local function play()
+    if recording then return log("Stop record dulu") end
+    if #steps == 0 then return log("Makro kosong, Load dulu") end
+    if not (read("cash") and read("wave")) then return log("Set Cash & Wave dulu") end
+    token += 1
+    local my = token
+    local function alive() return my == token end
+    playing, progress = true, 0
+    refresh()
+    if placed > 0 then log("PERINGATAN: sudah ada tower, nomor tower bisa meleset") end
+    task.spawn(function()
+        local positions = {}
+        for i, s in ipairs(steps) do
+            if s.op == "place" then positions[s.id] = Vector3.new(table.unpack(s.pos)) end
+            if (read("wave") or 0) < s.wave then log("Menunggu wave " .. s.wave) end
+            while alive() and (read("wave") or 0) < s.wave do task.wait(0.2) end
+            if s.op == "sell" or s.op == "target" then
+                while alive() and read("wave") == s.wave and (os.clock() - waveAt) * speed < s.off do
+                    task.wait(0.1)
+                end
+            end
+            if cfg.walk and alive() and positions[s.id] then walkTo(positions[s.id], alive) end
+            if cfg.delay and alive() then
+                local lo, hi = math.min(cfg.dmin, cfg.dmax), math.max(cfg.dmin, cfg.dmax)
+                task.wait(lo + math.random() * (hi - lo))
+            end
+            local waiting = false
+            while alive() do
+                local cash = read("cash") or 0
+                if s.cost and cash < s.cost then
+                    if not waiting then log("#" .. i .. " menunggu cash " .. s.cost) end
+                    waiting = true
+                    task.wait(0.2)
+                else
+                    local since = os.clock()
+                    local tid = idOf[s.id]
+                    if s.op ~= "place" and not tid then
+                        log("#" .. i .. " tower " .. s.id .. " belum ada. Rekam ulang makro ini")
+                        stopPlay()
+                        return
+                    end
+                    local placePos
+                    if s.op == "place" then
+                        local pos = positions[s.id]
+                        if cfg.jitter then
+                            local a, r = math.random() * math.pi * 2, math.sqrt(math.random()) * cfg.stud
+                            pos += Vector3.new(math.cos(a) * r, 0, math.sin(a) * r)
+                        end
+                        placePos = pos
+                        send(OP.place, s.tower, pos, s.rot, Http:GenerateGUID())
+                    elseif s.op == "upgrade" then
+                        send(OP.upgrade, tid, s.arg)
+                    elseif s.op == "sell" then
+                        send(OP.sell, tid)
+                    else
+                        send(OP.target, tid, s.mode)
+                    end
+                    local done = false
+                    if s.op == "place" then
+                        local id = findTower(placePos)
+                        if id then
+                            register(id)
+                            idOf[s.id] = id
+                            claim(-1, since) -- pakai penurunan cash milik place ini
+                            done = true
+                        end
+                    elseif s.op == "upgrade" then
+                        done = confirm(-1, since) ~= nil
+                    elseif s.op == "sell" then
+                        while towerExists(tid) and os.clock() - since < 3 do task.wait(0.1) end
+                        done = not towerExists(tid)
+                    else
+                        done = true
+                    end
+                    if done then
+                        progress = i
+                        log(string.format("PLAY #%d/%d %s tower %d OK", i, #steps, s.op, s.id))
+                        break
+                    end
+                    log("#" .. i .. " " .. s.op .. " gagal, coba lagi")
+                    local before, t0 = read("cash") or 0, os.clock()
+                    while alive() and os.clock() - t0 < 4 and (read("cash") or 0) <= before do task.wait(0.2) end
+                end
+            end
+            if not alive() then return end
+        end
+        playing = false
+        refresh()
+        log("Makro selesai")
+    end)
+end
+
+local function stopPlay()
+    token += 1
+    playing = false
+    refresh()
+end
+
+local function newMatch()
+    if os.clock() - lastReset < 8 then return end
+    lastReset = os.clock()
+    stopPlay()
+    placed, speed = 0, 1
+    matchNo += 1
+    table.clear(idOf)
+    table.clear(ordinalOf)
+    table.clear(events)
+    if recording then
+        recording = false
+        refresh()
+        log("Match baru: record dihentikan, jangan lupa Save")
+    end
+end
+
+---------------- tangkap aksi manual ----------------
+local function handle(raw, sent)
+    local op, a = decode(raw)
+    local kind = NAME[op]
+    local w = read("wave") or 0
+    if voteOpen then w = 0 end
+    local shown = {}
+    for i, v in ipairs(a) do shown[i] = tostring(v) end
+    log("Tertangkap: " .. (kind or ("kode " .. op)) .. " (" .. table.concat(shown, "; ") .. ") | cash "
+        .. tostring(read("cash")))
+    local off = (sent - waveAt) * speed
+    if kind == "speed" then
+        speed = a[1]
+    elseif kind == "again" then
+        newMatch()
+    elseif kind == "place" then
+        local id = findTower(a[2])
+        if not id then return log("Place gagal, tidak dicatat") end
+        local n = register(id)
+        local cost = confirm(-1, sent, 1) or 0
+        if recording then
+            addStep({ op = kind, id = n, tower = a[1], pos = { a[2].X, a[2].Y, a[2].Z }, rot = a[3],
+                cost = cost, wave = w, off = off, t = sent })
+        end
+    elseif kind == "upgrade" then
+        local n = ordinalFor(a[1])
+        local cost = confirm(-1, sent, 1)
+        if not cost then return log("Upgrade gagal, tidak dicatat") end
+        if recording and n then addStep({ op = kind, id = n, arg = a[2], cost = cost, wave = w, off = off, t = sent }) end
+    elseif kind == "sell" then
+        local n = ordinalFor(a[1])
+        while towerExists(a[1]) and os.clock() - sent < 3 do task.wait(0.1) end
+        if towerExists(a[1]) then return log("Sell gagal, tidak dicatat") end
+        if recording and n then addStep({ op = kind, id = n, wave = w, off = off, t = sent }) end
+    elseif kind == "target" then
+        local n = ordinalFor(a[1])
+        if recording and n then addStep({ op = kind, id = n, mode = a[2], wave = w, off = off, t = sent }) end
+    end
+end
+
+-- hook tidak pernah yield, jadi tombol game tidak macet
+-- Hook hanya memasukkan data ke antrean. Pemrosesan dilakukan oleh thread milik
+-- executor, karena thread game tidak boleh mengakses UI (capability Plugin).
+local queue, seen = {}, {}
+local function capture(remote, payload)
+    local ok, raw = pcall(function()
+        if type(payload) == "table" and typeof(payload.data) == "buffer" then
+            return buffer.tostring(payload.data)
+        end
+        return nil
+    end)
+    table.insert(queue, { remote = remote, raw = ok and raw or nil, sent = os.clock() })
+end
+
+local function process(item)
+    local remote = item.remote
+    if not seen[remote] then
+        seen[remote] = true
+        log("Remote terlihat: " .. remote:GetFullName() .. (item.raw and " (buffer)" or " (bukan buffer)"))
+    end
+    if not item.raw then return end
+    Remote = remote -- kirim lewat remote yang benar-benar dipakai game
+    local good, err = pcall(handle, item.raw, item.sent)
+    if not good then log("ERROR: " .. tostring(err)) end
+end
+
+task.spawn(function()
+    while true do
+        while #queue > 0 do
+            task.spawn(process, table.remove(queue, 1))
+        end
+        task.wait()
+    end
+end)
+
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+    local method = getnamecallmethod()
+    if not checkcaller() and method == "FireServer" and typeof(self) == "Instance" then
+        capture(self, (...))
+    end
+    return oldNamecall(self, ...)
+end))
+
+for _, class in ipairs({ "RemoteEvent", "UnreliableRemoteEvent" }) do
+    pcall(function()
+        local old
+        old = hookfunction(Instance.new(class).FireServer, newcclosure(function(self, ...)
+            if not checkcaller() and typeof(self) == "Instance" then capture(self, (...)) end
+            return old(self, ...)
+        end))
+    end)
+end
+log("Hook terpasang")
+
+---------------- UI ----------------
+local gui = Instance.new("ScreenGui")
+gui.Name, gui.ResetOnSpawn = "TDMacro", false
+gui.Parent = gethui and gethui() or game:GetService("CoreGui")
+
+local dark, mid, white = Color3.fromRGB(20, 21, 28), Color3.fromRGB(42, 44, 56), Color3.new(1, 1, 1)
+local green, red, blue = Color3.fromRGB(42, 148, 90), Color3.fromRGB(165, 58, 52), Color3.fromRGB(80, 105, 240)
+local grey = Color3.fromRGB(170, 172, 185)
+
+local function make(class, parent, props)
+    local o = Instance.new(class)
+    if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
+    if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then
+        o.Font, o.TextSize, o.TextColor3 = Enum.Font.GothamMedium, 12, white
+    end
+    for k, v in pairs(props) do o[k] = v end
+    if o:IsA("TextButton") or o:IsA("TextBox") then
+        Instance.new("UICorner", o).CornerRadius = UDim.new(0, 8)
+    end
+    o.Parent = parent
+    return o
+end
+
+local frame = make("Frame", gui, { Size = UDim2.fromOffset(300, 320), Position = UDim2.new(0, 60, 0, 10),
+    BackgroundColor3 = dark, Visible = false })
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+local stroke = Instance.new("UIStroke", frame)
+stroke.Color, stroke.Thickness = blue, 1.5
+local mini = make("TextButton", gui, { Size = UDim2.fromOffset(44, 44), Position = UDim2.new(0, 10, 0.35, 0),
+    BackgroundColor3 = blue, Text = "TD", TextSize = 15 })
+local title = make("TextLabel", frame, { Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -52, 0, 28),
+    BackgroundTransparency = 1, Active = true, RichText = true, TextXAlignment = Enum.TextXAlignment.Left })
+local close = make("TextButton", frame, { Size = UDim2.fromOffset(32, 26), Position = UDim2.new(1, -38, 0, 5),
+    BackgroundColor3 = mid, Text = "-" })
+mini.Activated:Connect(function() frame.Visible, mini.Visible = true, false end)
+close.Activated:Connect(function() frame.Visible, mini.Visible = false, true end)
+
+local drag, from, origin
+title.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+        drag, from, origin = i, i.Position, frame.Position
+    end
+end)
+UIS.InputChanged:Connect(function(i)
+    if drag and (i == drag or i.UserInputType == Enum.UserInputType.MouseMovement) then
+        local d = i.Position - from
+        frame.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
+    end
+end)
+UIS.InputEnded:Connect(function(i) if i == drag then drag = nil end end)
+
+---------------- tab ----------------
+local pages, tabs = {}, {}
+local function show(name)
+    for n, p in pairs(pages) do
+        p.Visible = n == name
+        tabs[n].BackgroundColor3 = n == name and blue or mid
+    end
+end
+for i, name in ipairs({ "Kontrol", "Makro", "Vote", "Misc", "Log" }) do
+    tabs[name] = make("TextButton", frame, { Text = name, TextSize = 11, BackgroundColor3 = mid,
+        Position = UDim2.fromOffset(8 + (i - 1) * 57, 36), Size = UDim2.fromOffset(54, 28) })
+    tabs[name].Activated:Connect(function() show(name) end)
+    local p = make("ScrollingFrame", frame, { Position = UDim2.fromOffset(8, 70), Size = UDim2.new(1, -16, 1, -76),
+        BackgroundTransparency = 1, ScrollBarThickness = 3, CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y })
+    local layout = Instance.new("UIListLayout", p)
+    layout.Padding, layout.SortOrder = UDim.new(0, 5), Enum.SortOrder.LayoutOrder
+    pages[name] = p
+end
+
+local order = 0
+local function row(page, height)
+    order += 1
+    return make("Frame", pages[page], { Size = UDim2.new(1, -5, 0, height or 30), BackgroundTransparency = 1,
+        LayoutOrder = order })
+end
+-- col/total membagi satu baris menjadi beberapa kolom
+local function place(col, total)
+    return UDim2.new((col - 1) / total, col > 1 and 3 or 0, 0, 0), UDim2.new(1 / total, total > 1 and -3 or 0, 1, 0)
+end
+local function button(parent, text, col, total, fn, color)
+    local pos, size = place(col, total)
+    local b = make("TextButton", parent, { Text = text, Position = pos, Size = size, BackgroundColor3 = color or mid })
+    b.Activated:Connect(function() fn(b) end)
+    return b
+end
+local function input(parent, hint, value, col, total, fn)
+    local pos, size = place(col, total)
+    local t = make("TextBox", parent, { PlaceholderText = hint, Text = tostring(value), Position = pos, Size = size,
+        BackgroundColor3 = Color3.fromRGB(32, 34, 44), ClearTextOnFocus = false })
+    if fn then t.FocusLost:Connect(function() fn(t.Text) saveCfg() end) end
+    return t
+end
+local function toggle(parent, label, key, col, total, onChange)
+    local b
+    local function paint()
+        b.Text = label .. (cfg[key] and ": ON" or ": OFF")
+        b.BackgroundColor3 = cfg[key] and green or mid
+    end
+    b = button(parent, "", col, total, function()
+        cfg[key] = not cfg[key]
+        saveCfg()
+        paint()
+        if onChange then onChange() end
+    end)
+    paint()
+end
+local function label(page, text, height)
+    return make("TextLabel", row(page, height or 16), { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        Text = text, TextSize = 11, TextColor3 = grey, TextXAlignment = Enum.TextXAlignment.Left })
+end
+
+---------------- tab Kontrol ----------------
+local top = row("Kontrol", 46)
+recBtn = button(top, "RECORD", 1, 2, function()
+    if recording then
+        recording = false
+        log("Record berhenti: " .. #steps .. " step. Tekan Save")
+    elseif not (read("cash") and read("wave")) then
+        log("Set Cash & Wave dulu (tab Misc)")
+        show("Misc")
+    else
+        stopPlay()
+        steps, recording, progress = {}, true, 0
+        log("Record mulai")
+        if placed > 0 then log("Sudah ada tower. Sebaiknya record dari awal match") end
+    end
+    refresh()
+end, red)
+playBtn = button(top, "PLAY", 2, 2, function()
+    if playing then stopPlay() log("Play dihentikan") else play() end
+end, green)
+local info = label("Kontrol", "", 32)
+toggle(row("Kontrol"), "Auto Play Makro (wave 1)", "autoPlay", 1, 1)
+toggle(row("Kontrol"), "Auto Play Again", "again", 1, 1)
+toggle(row("Kontrol"), "Jalan ke Tower dulu", "walk", 1, 1)
+label("Kontrol", "Tombol '-' = minimize. Tap ikon TD untuk membuka.")
+
+---------------- tab Makro ----------------
+label("Makro", "Nama makro")
+local nameRow = row("Makro")
+local nameBox = input(nameRow, "nama makro", cfg.selected, 1, 1)
+local refreshList
+local function fileOf(n) return DIR .. "/" .. n .. ".json" end
+local function list()
+    local out = {}
+    for _, f in ipairs(listfiles(DIR)) do
+        local n = f:match("([^/\\]+)%.json$")
+        if n then table.insert(out, n) end
+    end
+    table.sort(out)
+    return out
+end
+local function load(n)
+    if not isfile(fileOf(n)) then return log("Makro '" .. n .. "' tidak ada") end
+    stopPlay()
+    steps, progress = Http:JSONDecode(readfile(fileOf(n))), 0
+    cfg.selected, nameBox.Text = n, n
+    saveCfg()
+    refreshList()
+    log("Load " .. n .. ": " .. #steps .. " step")
+end
+local fileRow = row("Makro", 36)
+button(fileRow, "Simpan", 1, 3, function()
+    local n = nameBox.Text:gsub("[^%w_%- ]", "")
+    if n == "" or #steps == 0 then return log("Isi nama dan record dulu") end
+    writefile(fileOf(n), Http:JSONEncode(steps))
+    cfg.selected = n
+    saveCfg()
+    refreshList()
+    log("Tersimpan: " .. n)
+end, blue)
+button(fileRow, "Muat", 2, 3, function() load(nameBox.Text) end, green)
+button(fileRow, "Hapus", 3, 3, function(b)
+    local n = nameBox.Text
+    if not isfile(fileOf(n)) then return log("Makro tidak ada") end
+    if b.Text == "Hapus" then
+        b.Text = "Yakin?"
+        task.delay(3, function() b.Text = "Hapus" end)
+        return
+    end
+    delfile(fileOf(n))
+    b.Text, nameBox.Text = "Hapus", ""
+    if cfg.selected == n then cfg.selected, steps = "", {} saveCfg() end
+    refreshList()
+    log("Dihapus: " .. n)
+end, red)
+
+label("Makro", "Daftar makro (tap untuk dipakai auto play)")
+order += 1
+local listBox = make("Frame", pages.Makro, { Size = UDim2.new(1, -5, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+    BackgroundTransparency = 1, LayoutOrder = order })
+local listLayout = Instance.new("UIListLayout", listBox)
+listLayout.Padding, listLayout.SortOrder = UDim.new(0, 4), Enum.SortOrder.LayoutOrder
+
+function refreshList()
+    for _, c in ipairs(listBox:GetChildren()) do
+        if c:IsA("TextButton") then c:Destroy() end
+    end
+    for i, n in ipairs(list()) do
+        local used = n == cfg.selected
+        local item = make("TextButton", listBox, { Size = UDim2.new(1, 0, 0, 30), LayoutOrder = i,
+            Text = used and (n .. "  (dipakai)") or n, BackgroundColor3 = used and blue or mid })
+        item.Activated:Connect(function()
+            if recording then return log("Stop record dulu") end
+            load(n)
+        end)
+    end
+end
+refreshList()
+
+---------------- tab Vote ----------------
+toggle(row("Vote"), "Auto Vote Difficulty", "autoDiff", 1, 1)
+local diffRow = row("Vote")
+local diffBox = input(diffRow, "nama difficulty", cfg.diff, 1, 2, function(v) cfg.diff = v end)
+button(diffRow, "Ganti >", 2, 2, function()
+    local all = { "Easy", "Medium", "Hard", "Expert" }
+    local i = table.find(all, cfg.diff) or 0
+    cfg.diff = all[i % #all + 1]
+    diffBox.Text = cfg.diff
+    saveCfg()
+end)
+toggle(row("Vote"), "Auto Vote Speed x2", "x2", 1, 1, function()
+    speed = cfg.x2 and 2 or 1
+    send(OP.speed, speed)
+end)
+toggle(row("Vote"), "Auto Skip Wave", "skip", 1, 1)
+label("Vote", "Jangan skip di wave (contoh: 3,5,7)")
+input(row("Vote"), "3,5,7", cfg.stopWaves, 1, 1, function(v) cfg.stopWaves = v end)
+
+---------------- tab Misc ----------------
+local jitterRow = row("Misc")
+toggle(jitterRow, "Geser acak", "jitter", 1, 2)
+input(jitterRow, "jarak stud", cfg.stud, 2, 2, function(v) cfg.stud = math.max(0, tonumber(v) or 1) end)
+toggle(row("Misc"), "Jeda acak", "delay", 1, 1)
+label("Misc", "Jeda minimum | maksimum (detik)")
+local delayRow = row("Misc")
+input(delayRow, "min", cfg.dmin, 1, 2, function(v) cfg.dmin = math.max(0, tonumber(v) or 0.6) end)
+input(delayRow, "maks", cfg.dmax, 2, 2, function(v) cfg.dmax = math.max(0, tonumber(v) or 1) end)
+label("Misc", "Kalibrasi: isi angka sekarang, lalu tekan Set")
+local calBox = input(row("Misc"), "angka sekarang", "", 1, 1)
+local calRow = row("Misc")
+button(calRow, "Set Cash", 1, 2, function()
+    local v = toNumber(calBox.Text)
+    if v then calibrate("cash", v) else log("Isi angka cash sekarang") end
+end)
+button(calRow, "Set Wave", 2, 2, function()
+    local v = toNumber(calBox.Text)
+    if v then calibrate("wave", v) else log("Isi angka wave sekarang") end
+end)
+
+---------------- tab Log ----------------
+console = make("TextLabel", row("Log", 235), { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
+    Font = Enum.Font.Code, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Bottom, TextWrapped = true, ClipsDescendants = true, Text = "" })
+button(row("Log"), "Salin Log", 1, 1, function()
+    if not setclipboard then return log("setclipboard tidak didukung") end
+    setclipboard("PlaceId " .. game.PlaceId .. " | cash " .. tostring(read("cash")) .. " | wave "
+        .. tostring(read("wave")) .. "\n" .. table.concat(lines, "\n"))
+    log("Log disalin")
+end, blue)
+toggle(row("Misc"), "Verifikasi cash", "verify", 1, 1)
+show("Kontrol")
+
+---------------- loop ----------------
+local lastCash
+Run.Heartbeat:Connect(function()
+    local cash = read("cash")
+    if cash and lastCash and cash ~= lastCash then
+        table.insert(events, { t = os.clock(), d = cash - lastCash })
+        if recording and cash < lastCash then log("Cash turun " .. (lastCash - cash)) end
+        if #events > 60 then table.remove(events, 1) end
+    end
+    lastCash = cash or lastCash
+    local w = read("wave")
+    if w and w ~= wave then
+        if wave and w < wave and w <= 1 then newMatch() end
+        wave, waveAt = w, os.clock()
+        log("Wave " .. w .. " | cash " .. tostring(cash))
+        if cfg.x2 then speed = 2 send(OP.speed, 2) end
+        if w == 1 and cfg.autoPlay and not playing and not recording then
+            log("Wave 1 terdeteksi, auto play")
+            play()
+        end
+    end
+end)
+
+local function scanMenus()
+    local ended, voting = false, false
+    for _, d in ipairs(guiTexts()) do
+        local t = textOf(d):lower()
+        if (t:find("^%s*restart") or t:find("play again") or t:find("replay")) and visible(d) then ended = true end
+        if t:find("vote for a difficulty") and visible(d) then voting = true end
+    end
+    return ended, voting
+end
+
+task.spawn(function()
+    local lastVote = 0
+    while gui.Parent do
+        local ended, voting = scanMenus()
+        if voting and not voteOpen and not recording then newMatch() end
+        voteOpen = voting
+        title.Text = string.format("<b>TD Macro</b>   <font color='#aaacb9'>W%s | $%s | %s</font>",
+            tostring(read("wave") or "?"), tostring(read("cash") or "?"),
+            recording and "REC" or playing and "PLAY" or "IDLE")
+        info.Text = string.format("Makro: %s (%d step)\nProgres: %d/%d | Speed x%s",
+            cfg.selected ~= "" and cfg.selected or "-", #steps, progress, #steps, tostring(speed))
+        if os.clock() - lastVote > 3 then
+            lastVote = os.clock()
+            local w = read("wave")
+            if cfg.autoDiff and cfg.diff ~= "" and voteOpen then
+                log("Vote difficulty " .. cfg.diff)
+                send(OP.vote, cfg.diff)
+            end
+            if cfg.skip and w and w > 0 and not voteOpen and not ended then
+                local stop = false
+                for n in cfg.stopWaves:gmatch("%d+") do
+                    if tonumber(n) == w then stop = true end
+                end
+                if not stop then send(OP.skip) end
+            end
+            if cfg.again and ended then
+                log("Match selesai, play again")
+                send(OP.again)
+                newMatch()
+            end
+        end
+        task.wait(0.5)
+    end
+end)
+
+refresh()
+log("Siap. Pertama kali: Set Cash & Wave di tab Misc")
+if cfg.selected ~= "" and isfile(fileOf(cfg.selected)) then
+    load(cfg.selected)
+end
