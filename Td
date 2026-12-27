@@ -1,6 +1,6 @@
 if getgenv().TDMACRO then return end
-if not game:IsLoaded() then game.Loaded:Wait() end
 getgenv().TDMACRO = true
+if not game:IsLoaded() then game.Loaded:Wait() end
 
 local RS = game:GetService("ReplicatedStorage")
 local Http = game:GetService("HttpService")
@@ -18,7 +18,7 @@ local DIR = "tdmacro"
 if not isfolder(DIR) then makefolder(DIR) end
 local CFG = DIR .. "/_config.cfg"
 local cfg = { x2 = false, skip = false, stopWaves = "", again = false, walk = false, jitter = false,
-    stud = 1, delay = false, dmin = 0.6, dmax = 1, autoPlay = false, selected = "", diff = "Easy", autoDiff = false, verify = true }
+    stud = 1, delay = false, dmin = 0.6, dmax = 1, autoPlay = false, selected = "", diff = "Easy", autoDiff = false, verify = true, antiAfk = false, autoExec = false }
 pcall(function()
     for k, v in pairs(Http:JSONDecode(readfile(CFG))) do cfg[k] = v end
 end)
@@ -703,6 +703,12 @@ local info = label("Kontrol", "", 32)
 toggle(row("Kontrol"), "Auto Play Makro (wave 1)", "autoPlay", 1, 1)
 toggle(row("Kontrol"), "Auto Play Again", "again", 1, 1)
 toggle(row("Kontrol"), "Jalan ke Tower dulu", "walk", 1, 1)
+toggle(row("Kontrol"), "Anti AFK", "antiAfk", 1, 1)
+toggle(row("Kontrol"), "Auto Execute", "autoExec", 1, 1, function()
+    if cfg.autoExec and not isfile("tdmacro/td_macro.lua") then
+        log("Simpan td_macro.lua di Workspace/tdmacro dulu")
+    end
+end)
 label("Kontrol", "Tombol '-' = minimize. Tap ikon TD untuk membuka.")
 
 ---------------- tab Makro ----------------
@@ -830,6 +836,31 @@ button(row("Log"), "Salin Log", 1, 1, function()
 end, blue)
 toggle(row("Misc"), "Verifikasi cash", "verify", 1, 1)
 show("Kontrol")
+
+---------------- anti afk & auto execute ----------------
+local VirtualUser = game:GetService("VirtualUser")
+LP.Idled:Connect(function()
+    if not cfg.antiAfk then return end
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new())
+    log("Anti AFK aktif")
+end)
+
+-- dijalankan lagi setelah teleport (lobby <-> match)
+local queue_tp = queue_on_teleport or (syn and syn.queue_on_teleport)
+if queue_tp then
+    queue_tp([[
+        if not game:IsLoaded() then game.Loaded:Wait() end
+        task.wait(2)
+        if getgenv().TDMACRO then return end
+        local ok, cfg = pcall(function()
+            return game:GetService("HttpService"):JSONDecode(readfile("tdmacro/_config.cfg"))
+        end)
+        if ok and cfg.autoExec and isfile("tdmacro/td_macro.lua") then
+            loadstring(readfile("tdmacro/td_macro.lua"))()
+        end
+    ]])
+end
 
 ---------------- loop ----------------
 local lastCash
