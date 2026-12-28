@@ -23,7 +23,7 @@ if not isfile(CFG) and isfile(OLD) then -- config lama dipindah ke akun pertama 
     delfile(OLD)
 end
 local cfg = { x2 = false, skip = false, stopWaves = "", again = false, walk = false, jitter = false,
-    stud = 1, delay = false, dmin = 0.6, dmax = 1, autoPlay = false, selected = "", diff = "Easy", autoDiff = false, verify = true, antiAfk = false, autoExec = false, speedVote = 0 }
+    stud = 1, delay = false, dmin = 0.6, dmax = 1, autoPlay = false, selected = "", diff = "Easy", autoDiff = false, verify = true, antiAfk = false, autoExec = false, speedVote = 0, move = false, moveRadius = 10 }
 pcall(function()
     for k, v in pairs(Http:JSONDecode(readfile(CFG))) do cfg[k] = v end
 end)
@@ -250,6 +250,7 @@ local speed, placed, wave, waveAt = 1, 0, nil, os.clock()
 local recording, playing, token = false, false, 0
 local steps, events, progress = {}, {}, 0
 local voteOpen = false
+local walking = false -- true saat sedang berjalan ke tower
 local idOf, ordinalOf, matchNo = {}, {}, 0
 local recBtn, playBtn
 local lastReset = 0
@@ -384,7 +385,11 @@ local function play()
                     task.wait(0.1)
                 end
             end
-            if cfg.walk and alive() and positions[s.id] then walkTo(positions[s.id], alive) end
+            if cfg.walk and alive() and positions[s.id] then
+                walking = true
+                walkTo(positions[s.id], alive)
+                walking = false
+            end
             if cfg.delay and alive() then
                 local lo, hi = math.min(cfg.dmin, cfg.dmax), math.max(cfg.dmin, cfg.dmax)
                 task.wait(lo + math.random() * (hi - lo))
@@ -710,6 +715,11 @@ toggle(row("Kontrol"), "Auto Play Makro (wave 1)", "autoPlay", 1, 1)
 toggle(row("Kontrol"), "Auto Play Again", "again", 1, 1)
 toggle(row("Kontrol"), "Jalan ke Tower dulu", "walk", 1, 1)
 toggle(row("Kontrol"), "Anti AFK", "antiAfk", 1, 1)
+local moveRow = row("Kontrol")
+toggle(moveRow, "Auto Move", "move", 1, 2)
+input(moveRow, "radius (stud)", cfg.moveRadius, 2, 2, function(v)
+    cfg.moveRadius = math.clamp(tonumber(v) or 10, 2, 40)
+end)
 toggle(row("Kontrol"), "Auto Execute", "autoExec", 1, 1, function()
     if cfg.autoExec and not isfile("tdmacro/td_macro.lua") then
         log("Simpan td_macro.lua di Workspace/tdmacro dulu")
@@ -875,6 +885,34 @@ if queue_tp then
         end
     ]])
 end
+
+---------------- auto move around ----------------
+task.spawn(function()
+    local center
+    while gui.Parent do
+        local char = LP.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not cfg.move or walking or recording or not (hum and root) then
+            center = nil -- pusat diambil ulang dari posisi terakhir
+        else
+            -- kalau karakter pindah jauh (respawn/manual), pakai posisi baru
+            if not center or (root.Position - center).Magnitude > cfg.moveRadius * 2 then
+                center = root.Position
+            end
+            local a, r = math.random() * math.pi * 2, math.sqrt(math.random()) * cfg.moveRadius
+            local target = center + Vector3.new(math.cos(a) * r, 0, math.sin(a) * r)
+            local params = RaycastParams.new()
+            params.FilterDescendantsInstances = { char }
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            -- hanya berjalan kalau di titik tujuan ada pijakan
+            if workspace:Raycast(target + Vector3.new(0, 3, 0), Vector3.new(0, -12, 0), params) then
+                hum:MoveTo(target)
+            end
+        end
+        task.wait(2 + math.random() * 3)
+    end
+end)
 
 ---------------- loop ----------------
 local lastCash
