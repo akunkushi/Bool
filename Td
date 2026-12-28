@@ -908,9 +908,16 @@ task.spawn(function()
             -- hanya berjalan kalau di titik tujuan ada pijakan
             if workspace:Raycast(target + Vector3.new(0, 3, 0), Vector3.new(0, -12, 0), params) then
                 hum:MoveTo(target)
+                -- tunggu sampai sampai tujuan, lalu langsung pilih titik berikutnya
+                local t0 = os.clock()
+                while cfg.move and not walking and not recording and root.Parent and os.clock() - t0 < 3 do
+                    local d = root.Position - target
+                    if Vector3.new(d.X, 0, d.Z).Magnitude < 2.5 then break end
+                    task.wait()
+                end
             end
         end
-        task.wait(2 + math.random() * 3)
+        task.wait()
     end
 end)
 
